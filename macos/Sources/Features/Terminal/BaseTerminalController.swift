@@ -51,6 +51,12 @@ class BaseTerminalController: NSWindowController,
     /// Set if the terminal view should show the update overlay.
     @Published var updateOverlayIsVisible: Bool = false
 
+    /// The macOS tab layout mode.
+    @Published var macosTabLayout: Ghostty.Config.MacOSTabLayout = .horizontal
+
+    /// The current macOS native tabs for vertical tab layout.
+    @Published var macosTabSidebarItems: [TerminalTabSidebarItem] = []
+
     /// True when any surface in this controller currently has an active bell.
     @Published private(set) var bell: Bool = false
 
@@ -136,6 +142,8 @@ class BaseTerminalController: NSWindowController,
         self.derivedConfig = DerivedConfig(ghostty.config)
 
         super.init(window: nil)
+
+        macosTabLayout = ghostty.config.macosTabLayout
 
         // Initialize our initial surface.
         guard let ghostty_app = ghostty.app else { preconditionFailure("app must be loaded") }
@@ -584,6 +592,8 @@ class BaseTerminalController: NSWindowController,
 
         // Update our derived config
         self.derivedConfig = DerivedConfig(config)
+        self.macosTabLayout = config.macosTabLayout
+        self.refreshMacOSTabSidebar()
     }
 
     @objc private func ghosttyCommandPaletteDidToggle(_ notification: Notification) {
@@ -864,10 +874,12 @@ class BaseTerminalController: NSWindowController,
             window.title = computeTitle(
                 title: titleOverride,
                 bell: focusedSurface?.bell ?? false)
+            refreshMacOSTabSidebarForTabGroup()
             return
         }
 
         window.title = lastComputedTitle
+        refreshMacOSTabSidebarForTabGroup()
     }
 
     func pwdDidChange(to: URL?) {
@@ -1259,6 +1271,8 @@ class BaseTerminalController: NSWindowController,
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        refreshMacOSTabSidebar()
+
         // If when we become key our first responder is the window itself, then we
         // want to move focus to our focused terminal surface. This works around
         // various weirdness with moving surfaces around.
@@ -1276,6 +1290,8 @@ class BaseTerminalController: NSWindowController,
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        refreshMacOSTabSidebar()
+
         // Becoming/losing key means we have to notify our surface(s) that we have focus
         // so things like cursors blink, pty events are sent, etc.
         self.syncFocusToSurfaceTree()
@@ -1302,6 +1318,39 @@ class BaseTerminalController: NSWindowController,
     func windowDidMove(_ notification: Notification) {
         windowFrameDidChange()
     }
+
+    func refreshMacOSTabSidebar() {
+        guard macosTabLayout == .vertical, let window else {
+            macosTabSidebarItems = []
+            return
+        }
+
+        let windows = window.tabGroup?.windows ?? [window]
+        let selectedWindow = window.tabGroup?.selectedWindow ?? window
+        macosTabSidebarItems = windows.map {
+            TerminalTabSidebarItem(
+                window: $0,
+                selectedWindow: selectedWindow,
+                tabCount: windows.count)
+        }
+    }
+
+    private func refreshMacOSTabSidebarForTabGroup() {
+        guard let window else { return }
+
+        for window in window.tabGroup?.windows ?? [window] {
+            (window.windowController as? BaseTerminalController)?.refreshMacOSTabSidebar()
+        }
+    }
+
+    func selectMacOSTab(_ window: NSWindow) {
+        window.makeKeyAndOrderFront(nil)
+        refreshMacOSTabSidebar()
+    }
+
+    func newMacOSTab() {}
+
+    func closeMacOSTab(_ window: NSWindow) {}
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
         guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return nil }

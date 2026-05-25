@@ -252,15 +252,23 @@ class TerminalWindow: NSWindow {
     }
 
     override func addTitlebarAccessoryViewController(_ childViewController: NSTitlebarAccessoryViewController) {
-        super.addTitlebarAccessoryViewController(childViewController)
-
         // Tab bar is attached as a titlebar accessory view controller (layout bottom). We
         // can detect when it is shown or hidden by overriding add/remove and searching for
         // it. This has been verified to work on macOS 12 to 26
         if isTabBar(childViewController) {
             childViewController.identifier = Self.tabBarIdentifier
+
+            if usesVerticalMacOSTabLayout {
+                terminalController?.syncMacOSTabLayoutFromWindow()
+                return
+            }
+
+            super.addTitlebarAccessoryViewController(childViewController)
             tabBarDidAppear()
+            return
         }
+
+        super.addTitlebarAccessoryViewController(childViewController)
     }
 
     override func removeTitlebarAccessoryViewController(at index: Int) {
@@ -305,6 +313,15 @@ class TerminalWindow: NSWindow {
         // View controllers should be tagged with this as soon as possible to
         // increase our accuracy. We do this manually.
         return childViewController.identifier == Self.tabBarIdentifier
+    }
+
+    private var usesVerticalMacOSTabLayout: Bool {
+        if terminalController?.macosTabLayout == .vertical {
+            return true
+        }
+
+        guard let appDelegate = NSApp.delegate as? AppDelegate else { return false }
+        return appDelegate.ghostty.config.macosTabLayout == .vertical
     }
 
     private func tabBarDidAppear() {

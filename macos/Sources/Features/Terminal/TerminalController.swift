@@ -18,7 +18,12 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             return defaultValue
         }
 
-        let nib = switch config.macosTitlebarStyle {
+        var titlebarStyle = config.macosTitlebarStyle
+        if config.macosTabLayout == .vertical && titlebarStyle == .tabs {
+            titlebarStyle = .transparent
+        }
+
+        let nib = switch titlebarStyle {
         case .native: "Terminal"
         case .hidden: "TerminalHiddenTitlebar"
         case .transparent: "TerminalTransparentTitlebar"
@@ -60,6 +65,11 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     /// The notification cancellable for focused surface property changes.
     private var surfaceAppearanceCancellables: Set<AnyCancellable> = []
+
+    private var tabSidebarTabGroupObservation: NSKeyValueObservation?
+    private var tabSidebarVisibleObservation: NSKeyValueObservation?
+    private weak var tabSidebarObservedGroup: NSWindowTabGroup?
+    private var didHideNativeTabBarForVerticalLayout = false
 
     init(_ ghostty: Ghostty.App,
          withBaseConfig base: Ghostty.SurfaceConfiguration? = nil,
@@ -143,6 +153,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // Remove all of our notificationcenter subscriptions
         let center = NotificationCenter.default
         center.removeObserver(self)
+        tabSidebarTabGroupObservation?.invalidate()
+        tabSidebarVisibleObservation?.invalidate()
     }
 
     private func cancelPendingInitialPresentation() {
@@ -492,8 +504,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // consistent which causes our tab labeling to be off when the "+" button
         // is used in the tab bar. This fixes that. If we can find a more robust
         // solution we should do that.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        DispatchQueue.main.async {
             controller.relabelTabs()
+            Self.syncMacOSTabLayoutForGroup(containing: window)
         }
 
         // Setup our undo
@@ -541,6 +554,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         if notification.object == nil {
             // Update our derived config
             self.derivedConfig = DerivedConfig(config)
+            self.macosTabLayout = config.macosTabLayout
+            self.syncMacOSTabLayout()
 
             // If we have no surfaces in our window (is that possible?) then we update
             // our window appearance based on the root config. If we have surfaces, we
@@ -581,6 +596,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                 }
             }
         }
+
+        syncMacOSTabLayout()
     }
 
     private func fixTabBar() {
@@ -592,6 +609,78 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         if let window = window, !window.isOpaque {
             window.isOpaque = true
             window.isOpaque = false
+        }
+    }
+
+    func syncMacOSTabLayoutFromWindow() {
+        syncMacOSTabLayout()
+    }
+
+    private func syncMacOSTabLayout() {
+        setupMacOSTabSidebarObservation()
+
+        guard let window else {
+            refreshMacOSTabSidebar()
+            return
+        }
+
+        if macosTabLayout == .vertical {
+            if window.tabGroup?.isTabBarVisible == true {
+                window.toggleTabBar(nil)
+                didHideNativeTabBarForVerticalLayout = true
+            }
+        } else if didHideNativeTabBarForVerticalLayout {
+            if let tabGroup = window.tabGroup,
+               tabGroup.windows.count > 1,
+               !tabGroup.isTabBarVisible {
+                window.toggleTabBar(nil)
+            }
+
+            didHideNativeTabBarForVerticalLayout = false
+        }
+
+        refreshMacOSTabSidebar()
+    }
+
+    private func setupMacOSTabSidebarObservation() {
+        guard let tabGroup = window?.tabGroup else {
+            tabSidebarTabGroupObservation?.invalidate()
+            tabSidebarVisibleObservation?.invalidate()
+            tabSidebarTabGroupObservation = nil
+            tabSidebarVisibleObservation = nil
+            tabSidebarObservedGroup = nil
+            return
+        }
+
+        guard tabSidebarObservedGroup !== tabGroup else { return }
+
+        tabSidebarTabGroupObservation?.invalidate()
+        tabSidebarVisibleObservation?.invalidate()
+        tabSidebarObservedGroup = tabGroup
+
+        tabSidebarTabGroupObservation = tabGroup.observe(
+            \.windows,
+             options: [.new]
+        ) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.syncMacOSTabLayout()
+            }
+        }
+
+        tabSidebarVisibleObservation = tabGroup.observe(
+            \.isTabBarVisible,
+             options: [.new]
+        ) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.syncMacOSTabLayout()
+            }
+        }
+    }
+
+    private static func syncMacOSTabLayoutForGroup(containing window: NSWindow) {
+        let windows = window.tabGroup?.windows ?? [window]
+        for window in windows {
+            (window.windowController as? TerminalController)?.syncMacOSTabLayout()
         }
     }
 
@@ -1089,6 +1178,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         container.initialContentSize = focusedSurface?.initialSize
 
         window.contentView = container
+        syncMacOSTabLayout()
 
         // If we have a default size, we want to apply it.
         if let defaultSize {
@@ -1184,9 +1274,15 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     override func windowWillClose(_ notification: Notification) {
+        let tabGroupWindows = window?.tabGroup?.windows ?? []
         super.windowWillClose(notification)
         cancelPendingInitialPresentation()
         self.relabelTabs()
+        DispatchQueue.main.async {
+            for window in tabGroupWindows {
+                (window.windowController as? TerminalController)?.syncMacOSTabLayout()
+            }
+        }
 
         // If we remove a window, we reset the cascade point to the key window so that
         // the next window cascade's from that one.
@@ -1222,6 +1318,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         super.windowDidBecomeKey(notification)
         self.relabelTabs()
         self.fixTabBar()
+        syncMacOSTabLayout()
         terminalViewContainer?.updateGlassTintOverlay(isKeyWindow: true)
     }
 
@@ -1246,6 +1343,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     func windowDidBecomeMain(_ notification: Notification) {
+        syncMacOSTabLayout()
+
         // Whenever we get focused, use that as our last window position for
         // restart. This differs from Terminal.app but matches iTerm2 behavior
         // and I think its sensible.
@@ -1253,6 +1352,27 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // Remember our last main
         Self.lastMain = self
+    }
+
+    override func selectMacOSTab(_ window: NSWindow) {
+        super.selectMacOSTab(window)
+        Self.syncMacOSTabLayoutForGroup(containing: window)
+    }
+
+    override func newMacOSTab() {
+        guard let window else { return }
+        _ = TerminalController.newTab(ghostty, from: window)
+        DispatchQueue.main.async {
+            Self.syncMacOSTabLayoutForGroup(containing: window)
+        }
+    }
+
+    override func closeMacOSTab(_ window: NSWindow) {
+        guard let controller = window.windowController as? TerminalController else { return }
+        controller.closeTab(nil)
+        DispatchQueue.main.async {
+            Self.syncMacOSTabLayoutForGroup(containing: window)
+        }
     }
 
     // Called when the window will be encoded. We handle the data encoding here in the
@@ -1472,6 +1592,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                 targetWindow.addTabbedWindowSafely(selectedWindow, ordered: action.amount < 0 ? .below : .above)
                 DispatchQueue.main.async {
                     selectedWindow.makeKey()
+                    Self.syncMacOSTabLayoutForGroup(containing: selectedWindow)
                 }
 
                 return
@@ -1490,6 +1611,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         selectedWindow.makeKey()
 
         NSAnimationContext.endGrouping()
+        Self.syncMacOSTabLayoutForGroup(containing: selectedWindow)
     }
 
     @objc private func onGotoTab(notification: SwiftUI.Notification) {
@@ -1542,6 +1664,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         guard finalIndex >= 0 else { return }
         let targetWindow = tabbedWindows[finalIndex]
         targetWindow.makeKeyAndOrderFront(nil)
+        Self.syncMacOSTabLayoutForGroup(containing: targetWindow)
     }
 
     @objc private func onCloseTab(notification: SwiftUI.Notification) {

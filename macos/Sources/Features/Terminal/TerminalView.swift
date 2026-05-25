@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import GhosttyKit
 import os
@@ -20,6 +21,15 @@ protocol TerminalViewDelegate: AnyObject {
 
     /// A split tree operation
     func performSplitAction(_ action: TerminalSplitOperation)
+
+    /// Select a macOS native window tab.
+    func selectMacOSTab(_ window: NSWindow)
+
+    /// Create a new macOS native window tab.
+    func newMacOSTab()
+
+    /// Close a macOS native window tab.
+    func closeMacOSTab(_ window: NSWindow)
 }
 
 /// The view model is a required implementation for TerminalView callers. This contains
@@ -35,6 +45,28 @@ protocol TerminalViewModel: ObservableObject {
 
     /// The update overlay should be visible.
     var updateOverlayIsVisible: Bool { get }
+
+    /// macOS tab layout mode.
+    var macosTabLayout: Ghostty.Config.MacOSTabLayout { get }
+
+    /// The current macOS native tabs for the window.
+    var macosTabSidebarItems: [TerminalTabSidebarItem] { get }
+}
+
+struct TerminalTabSidebarItem: Identifiable {
+    let id: ObjectIdentifier
+    let window: NSWindow
+    let title: String
+    let isSelected: Bool
+    let canClose: Bool
+
+    init(window: NSWindow, selectedWindow: NSWindow?, tabCount: Int) {
+        self.id = ObjectIdentifier(window)
+        self.window = window
+        self.title = window.title.isEmpty ? "Ghostty" : window.title
+        self.isSelected = window === selectedWindow
+        self.canClose = tabCount > 1
+    }
 }
 
 /// The main terminal view. This terminal view supports splits.
@@ -72,37 +104,16 @@ struct TerminalView<ViewModel: TerminalViewModel>: View {
             ErrorView()
         case .ready:
             ZStack {
-                VStack(spacing: 0) {
-                    // If we're running in debug mode we show a warning so that users
-                    // know that performance will be degraded.
-                    if Ghostty.info.mode == GHOSTTY_BUILD_MODE_DEBUG || Ghostty.info.mode == GHOSTTY_BUILD_MODE_RELEASE_SAFE {
-                        DebugBuildWarningView()
+                HStack(spacing: 0) {
+                    if viewModel.macosTabLayout == .vertical {
+                        MacOSTabSidebar(
+                            items: viewModel.macosTabSidebarItems,
+                            onSelect: { delegate?.selectMacOSTab($0) },
+                            onNew: { delegate?.newMacOSTab() },
+                            onClose: { delegate?.closeMacOSTab($0) })
                     }
 
-                    TerminalSplitTreeView(
-                        tree: viewModel.surfaceTree,
-                        action: { delegate?.performSplitAction($0) })
-                        .environmentObject(ghostty)
-                        .ghosttyLastFocusedSurface(lastFocusedSurface)
-                        .focused($focused)
-                        .onAppear { self.focused = true }
-                        .onChange(of: focusedSurface) { newValue in
-                            // We want to keep track of our last focused surface so even if
-                            // we lose focus we keep this set to the last non-nil value.
-                            if newValue != nil {
-                                lastFocusedSurface = .init(newValue)
-                                self.delegate?.focusedSurfaceDidChange(to: newValue)
-                            }
-                        }
-                        .onChange(of: pwdURL) { newValue in
-                            self.delegate?.pwdDidChange(to: newValue)
-                        }
-                        .onChange(of: cellSize) { newValue in
-                            guard let size = newValue else { return }
-                            self.delegate?.cellSizeDidChange(to: size)
-                        }
-                        .frame(idealWidth: lastFocusedSurface?.value?.initialSize?.width,
-                               idealHeight: lastFocusedSurface?.value?.initialSize?.height)
+                    terminalContent
                 }
                 // Ignore safe area to extend up in to the titlebar region if we have the "hidden" titlebar style
                 .ignoresSafeArea(.container, edges: ghostty.config.macosTitlebarStyle == .hidden ? .top : [])
@@ -123,6 +134,103 @@ struct TerminalView<ViewModel: TerminalViewModel>: View {
                 }
             }
             .frame(maxWidth: .greatestFiniteMagnitude, maxHeight: .greatestFiniteMagnitude)
+        }
+    }
+
+    private var terminalContent: some View {
+        VStack(spacing: 0) {
+            // If we're running in debug mode we show a warning so that users
+            // know that performance will be degraded.
+            if Ghostty.info.mode == GHOSTTY_BUILD_MODE_DEBUG || Ghostty.info.mode == GHOSTTY_BUILD_MODE_RELEASE_SAFE {
+                DebugBuildWarningView()
+            }
+
+            TerminalSplitTreeView(
+                tree: viewModel.surfaceTree,
+                action: { delegate?.performSplitAction($0) })
+                .environmentObject(ghostty)
+                .ghosttyLastFocusedSurface(lastFocusedSurface)
+                .focused($focused)
+                .onAppear { self.focused = true }
+                .onChange(of: focusedSurface) { newValue in
+                    // We want to keep track of our last focused surface so even if
+                    // we lose focus we keep this set to the last non-nil value.
+                    if newValue != nil {
+                        lastFocusedSurface = .init(newValue)
+                        self.delegate?.focusedSurfaceDidChange(to: newValue)
+                    }
+                }
+                .onChange(of: pwdURL) { newValue in
+                    self.delegate?.pwdDidChange(to: newValue)
+                }
+                .onChange(of: cellSize) { newValue in
+                    guard let size = newValue else { return }
+                    self.delegate?.cellSizeDidChange(to: size)
+                }
+                .frame(idealWidth: lastFocusedSurface?.value?.initialSize?.width,
+                       idealHeight: lastFocusedSurface?.value?.initialSize?.height)
+        }
+    }
+}
+
+private struct MacOSTabSidebar: View {
+    let items: [TerminalTabSidebarItem]
+    let onSelect: (NSWindow) -> Void
+    let onNew: () -> Void
+    let onClose: (NSWindow) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: onNew) {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.plain)
+                .help("New Tab")
+
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(items) { item in
+                        HStack(spacing: 8) {
+                            Text(item.title)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if item.canClose {
+                                Button {
+                                    onClose(item.window)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Close Tab")
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(item.isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onSelect(item.window)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+            }
+        }
+        .frame(width: 180)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .trailing) {
+            Divider()
         }
     }
 }

@@ -3260,6 +3260,16 @@ keybind: Keybinds = .{},
 /// Changing this option at runtime only applies to new windows.
 @"macos-titlebar-style": MacTitlebarStyle = .transparent,
 
+/// The layout of tabs on macOS.
+///
+/// Valid values are:
+///
+///   * `horizontal` - Use the native horizontal macOS tab bar.
+///   * `vertical` - Show a Ghostty-managed vertical tab sidebar.
+///
+/// The default value is `horizontal`.
+@"macos-tab-layout": MacTabLayout = .horizontal,
+
 /// Whether the proxy icon in the macOS titlebar is visible. The proxy icon
 /// is the icon that represents the folder of the current working directory.
 /// You can see this very clearly in the macOS built-in Terminal.app
@@ -8996,6 +9006,12 @@ pub const MacTitlebarStyle = enum {
     transparent,
     tabs,
     hidden,
+};
+
+/// See macos-tab-layout
+pub const MacTabLayout = enum {
+    horizontal,
+    vertical,
 };
 
 /// See macos-titlebar-proxy-icon
